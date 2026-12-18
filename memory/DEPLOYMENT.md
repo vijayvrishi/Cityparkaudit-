@@ -518,3 +518,21 @@ Lambda function (`Port: "8001"` since the Dockerfile's uvicorn binds there).
     robust fix is to skip pip's build step entirely: `pip download --no-deps http_ece==1.2.1`,
     `tar xzf` it, and `cp -r http_ece-1.2.1/http_ece` (drop the `tests/` subfolder) straight into
     the Lambda package directory - no setup.py ever runs.
+
+19. **"I redeployed the backend" is not the same as "I redeployed the app."** A session can fix
+    and ship backend code (new endpoints, bug fixes) and genuinely verify it end-to-end via
+    `curl`/`call_boto3`/Lambda invoke, while the **frontend** on S3/CloudFront - a completely
+    separate deploy step - is still months old and has none of it. This exact thing happened
+    after deploying the Meeting Minutes backend (Dec 2026): both Lambdas were redeployed and
+    verified clean, but the live site's `index.html` was last touched in August - the user opened
+    the app and correctly reported "there is nothing" (no Minutes section at all), which read at
+    first like a login/access problem but was actually a forgotten deploy step. **Checking
+    `HeadObject` on the frontend bucket's `index.html` for its `LastModified` date - compared
+    against when the frontend code last changed in git - is a cheap way to catch this *before*
+    reporting a backend deploy as "done."** Any session that touches both `backend/` and
+    `frontend/` needs both halves of the "Runbooks" section run, not just one.
+    Also: `frontend/.env.production` is **not** committed to git (only `.env.production.example`
+    is - see Gotcha #11) and does not survive a container reset. Recreate it
+    (`EXPO_PUBLIC_BACKEND_URL=https://ub8pyznzb7.execute-api.ap-south-1.amazonaws.com`) before
+    every frontend build in a fresh container, or `expo export` silently falls back to
+    whatever's in `app.json`/defaults.
