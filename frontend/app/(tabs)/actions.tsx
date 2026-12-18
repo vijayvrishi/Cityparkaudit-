@@ -251,6 +251,12 @@ export default function ActionsScreen() {
                       <Text style={styles.metaChipText}>{item.assignee}</Text>
                     </View>
                   )}
+                  {!!item.meeting_minutes_id && (
+                    <View style={styles.metaChip} testID={`action-fromminutes-${item.id}`}>
+                      <Ionicons name="document-text-outline" size={12} color={C.text3} />
+                      <Text style={styles.metaChipText}>From Minutes</Text>
+                    </View>
+                  )}
                   {!!item.due_date && (
                     <View style={styles.metaChip} testID={`action-due-${item.id}`}>
                       <Ionicons name="calendar-outline" size={12} color={overdue ? C.error : C.text3} />

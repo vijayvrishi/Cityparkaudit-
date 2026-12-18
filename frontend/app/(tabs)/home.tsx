@@ -7,7 +7,7 @@ import { useFocusEffect, useRouter } from "expo-router";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
-import { api, Analytics, Audit, ActionItem, Schedule } from "@/src/api";
+import { api, Analytics, Audit, ActionItem, Schedule, MeetingMinutes } from "@/src/api";
 import { showToast } from "@/src/toast";
 import { C, F, R, SP } from "@/src/theme";
 
@@ -54,15 +54,18 @@ export default function HomeScreen() {
   const [openActions, setOpenActions] = useState<ActionItem[]>([]);
   const [overdueCount, setOverdueCount] = useState(0);
   const [dueSchedules, setDueSchedules] = useState<Schedule[]>([]);
+  const [recentMinutes, setRecentMinutes] = useState<MeetingMinutes[]>([]);
+  const [minutesPostedToday, setMinutesPostedToday] = useState(false);
 
   const load = useCallback(async () => {
     try {
       setError(null);
-      const [a, ip, acts, scheds] = await Promise.all([
+      const [a, ip, acts, scheds, mins] = await Promise.all([
         api<Analytics>("/analytics"),
         api<Audit[]>("/audits?status=in_progress"),
         api<ActionItem[]>("/action-items?status=open"),
         api<Schedule[]>("/schedules"),
+        api<MeetingMinutes[]>("/meeting-minutes"),
       ]);
       setStats(a);
       setInProgress(ip);
@@ -74,6 +77,8 @@ export default function HomeScreen() {
       const sorted = [...acts].sort((x, y) => Number(isOverdue(y)) - Number(isOverdue(x)));
       setOpenActions(sorted.slice(0, 3));
       setDueSchedules(scheds.filter((s) => s.due_status === "due_today" || s.due_status === "overdue"));
+      setRecentMinutes(mins.slice(0, 2));
+      setMinutesPostedToday(mins.some((m) => m.date === todayStr));
     } catch (e: any) {
       setError(e.message);
     } finally {
@@ -272,6 +277,36 @@ export default function HomeScreen() {
             );
           })
         )}
+
+        {/* HOD Meeting Minutes */}
+        <View style={styles.sectionRow}>
+          <Text style={styles.sectionTitleInline}>HOD Meeting Minutes</Text>
+          <Pressable testID="manage-minutes-button" onPress={() => router.push("/minutes")} style={styles.manageBtn}>
+            <Ionicons name="document-text-outline" size={14} color={C.gold} />
+            <Text style={styles.manageText}>Minutes</Text>
+          </Pressable>
+        </View>
+        {!minutesPostedToday && (
+          <View style={styles.emptyBox} testID="home-no-minutes-today">
+            <Ionicons name="document-text-outline" size={22} color={C.text3} />
+            <Text style={styles.emptyText}>No HOD minutes posted today</Text>
+          </View>
+        )}
+        {recentMinutes.map((m) => (
+          <Pressable key={m.id} style={styles.auditCard} testID={`home-minutes-${m.id}`} onPress={() => router.push("/minutes")}>
+            <View style={styles.auditIconWrap}>
+              <Ionicons name="document-text-outline" size={20} color={C.gold} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.auditName}>{m.title}</Text>
+              <Text style={styles.auditMeta}>
+                {m.department} · {new Date(m.date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short" })}
+                {m.task_summary.overdue > 0 ? ` · ${m.task_summary.overdue} overdue` : ""}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={18} color={C.text3} />
+          </Pressable>
+        ))}
       </ScrollView>
     </View>
   );

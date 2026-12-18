@@ -19,6 +19,22 @@ Actual secret values (passwords, keys, connection strings) are **not** in this f
 see the separate credentials note delivered directly to the account owner. This file only
 documents *structure*: resource names, IDs, and how to change things.
 
+## Pending deploys (committed to git, not yet live)
+
+Whenever a session has no real AWS CLI credentials (fresh containers start with
+`AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` literally set to the placeholder string
+`"proxy-injected"` until the account owner supplies real ones), code changes get committed and
+pushed but can't be redeployed. Check this list against what's actually live before assuming a
+backend change is in effect:
+
+- `backend/notifier/notifier.py` — 60-day audit-history purge job (see Gotcha #15). Needs a
+  notifier Lambda redeploy (see "Update the notifier Lambda and redeploy" below).
+- `backend/server.py` — Meeting Minutes feature (see Gotcha #16: new `/api/meeting-minutes*`
+  endpoints, `resolved_at` on action items). Needs a backend Lambda redeploy (see "Update backend
+  code and redeploy" below). The frontend (`frontend/app/minutes.tsx`, Home's new section) calls
+  these endpoints directly, so **the Minutes screen will show a blank/error state against
+  production until this is deployed**, even though it's already live on `claude/make-app-9bqb79`.
+
 ---
 
 ## Architecture
@@ -447,3 +463,20 @@ Lambda function (`Port: "8001"` since the Dockerfile's uvicorn binds there).
     a `last_purge_date` doc in `db.meta`, same pattern as the schedule/overdue-item dedup below it)
     - base64 photos inline in audit/action-item documents are what filled the free tier so fast in
     the first place, so retention matters more here than in a typical app.
+
+16. **Meeting Minutes tasks are just `action_items` with a `meeting_minutes_id` tag, not a
+    separate task model.** Reusing the existing action-item infrastructure (due dates, assignee,
+    priority, status, the overdue-blink UI on Home, the resolved-photo requirement) means a task
+    allocated from a meeting is automatically a normal complaint/task everywhere else in the app -
+    it shows up in the Actions tab (tagged "From Minutes") and counts toward Home's overdue badge,
+    with zero duplicate logic. The one new field this required was `resolved_at` on action items
+    (previously only `due_date` + `status` existed, with no record of *when* something was
+    actually resolved) - it's stamped once, the first time `status` transitions to `resolved`, and
+    never overwritten on a later edit (e.g. reassigning an already-resolved item). "Completed on
+    time" for a meeting's tasks is computed as `resolved_at.date() <= due_date`, entirely derived
+    at read time in `GET /meeting-minutes` / `GET /meeting-minutes/{id}` (`_summarize_tasks` in
+    `server.py`) - nothing is pre-aggregated or denormalized, so there's no separate job to keep in
+    sync. `meeting_minutes_id` didn't exist before this feature, so there's no legacy data to worry
+    about here - every task that can ever show up in a meeting's summary was created through
+    `_build_task_doc`, which always sets `resolved_at: None` up front, so it's guaranteed to get
+    stamped correctly whenever it's actually resolved.

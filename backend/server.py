@@ -284,6 +284,29 @@ class ScheduleUpdate(BaseModel):
     active: Optional[bool] = None
 
 
+class MeetingTaskCreate(BaseModel):
+    title: str
+    description: str = ""
+    department: Optional[str] = None  # defaults to the meeting's department
+    priority: str = "medium"  # low | medium | high
+    assignee: Optional[str] = None
+    due_date: Optional[str] = None  # YYYY-MM-DD; defaults to +24h like other complaints
+
+
+class MeetingMinutesCreate(BaseModel):
+    department: str = "General"
+    title: str = "HOD Meeting"
+    attendees: List[str] = []
+    notes: str = ""
+    tasks: List[MeetingTaskCreate] = []
+
+
+class MeetingMinutesUpdate(BaseModel):
+    title: Optional[str] = None
+    attendees: Optional[List[str]] = None
+    notes: Optional[str] = None
+
+
 # ---------- Seed templates (LQA — Leading Quality Assurance standards) ----------
 SEED_TEMPLATES = [
     {
@@ -860,7 +883,10 @@ async def get_action_item(item_id: str):
 @api_router.post("/action-items")
 async def create_action_item(body: ActionItemCreate):
     doc = body.dict()
-    doc.update({"id": str(uuid.uuid4()), "status": "open", "source_item_id": None, "created_at": now_iso()})
+    doc.update({
+        "id": str(uuid.uuid4()), "status": "open", "source_item_id": None,
+        "meeting_minutes_id": None, "resolved_at": None, "created_at": now_iso(),
+    })
     await db.action_items.insert_one({**doc})
     doc.pop("_id", None)
     return doc
@@ -876,6 +902,11 @@ async def update_action_item(item_id: str, body: ActionItemUpdate):
         raise HTTPException(400, "Nothing to update")
     if update.get("status") == "resolved" and not update.get("resolution_photo_base64") and not existing.get("resolution_photo_base64"):
         raise HTTPException(400, "Photo evidence is required to mark this as resolved")
+    # Stamp the first time a task is resolved so meeting-minutes tracking can tell on-time
+    # completions (resolved_at <= due_date) from late ones, without ever overwriting it on
+    # a later edit (e.g. reassigning an already-resolved item).
+    if update.get("status") == "resolved" and not existing.get("resolved_at"):
+        update["resolved_at"] = now_iso()
     await db.action_items.update_one({"id": item_id}, {"$set": update})
     return await db.action_items.find_one({"id": item_id}, {"_id": 0})
 
@@ -965,6 +996,115 @@ async def delete_schedule(schedule_id: str):
     res = await db.schedules.delete_one({"id": schedule_id})
     if res.deleted_count == 0:
         raise HTTPException(404, "Schedule not found")
+    return {"ok": True}
+
+
+# ---------- Meeting Minutes ----------
+def _default_task_due_date() -> str:
+    return (datetime.now(timezone.utc) + timedelta(hours=24)).date().isoformat()
+
+
+def _build_task_doc(t: MeetingTaskCreate, minutes_id: str, minutes_department: str) -> dict:
+    return {
+        "id": str(uuid.uuid4()),
+        "title": t.title,
+        "description": t.description,
+        "department": t.department or minutes_department,
+        "priority": t.priority,
+        "audit_id": None,
+        "location": None,
+        "assignee": t.assignee,
+        "due_date": t.due_date or _default_task_due_date(),
+        "status": "open",
+        "source_item_id": None,
+        "meeting_minutes_id": minutes_id,
+        "resolved_at": None,
+        "created_at": now_iso(),
+    }
+
+
+def _summarize_tasks(tasks: List[dict]) -> dict:
+    today = today_str()
+    resolved = [t for t in tasks if t["status"] == "resolved"]
+    on_time_ids = {t["id"] for t in resolved if t.get("resolved_at") and t.get("due_date") and t["resolved_at"][:10] <= t["due_date"]}
+    overdue = [t for t in tasks if t["status"] != "resolved" and t.get("due_date") and t["due_date"] < today]
+    return {
+        "total": len(tasks),
+        "resolved_on_time": len(on_time_ids),
+        "resolved_late": len(resolved) - len(on_time_ids),
+        "overdue": len(overdue),
+        "pending": len(tasks) - len(resolved) - len(overdue),
+    }
+
+
+@api_router.get("/meeting-minutes")
+async def list_meeting_minutes():
+    minutes = await db.meeting_minutes.find({}, {"_id": 0}).sort("date", -1).to_list(500)
+    for m in minutes:
+        tasks = await db.action_items.find({"meeting_minutes_id": m["id"]}, {"_id": 0, "resolution_photo_base64": 0}).to_list(200)
+        m["task_summary"] = _summarize_tasks(tasks)
+    return minutes
+
+
+@api_router.get("/meeting-minutes/{minutes_id}")
+async def get_meeting_minutes(minutes_id: str):
+    m = await db.meeting_minutes.find_one({"id": minutes_id}, {"_id": 0})
+    if not m:
+        raise HTTPException(404, "Meeting minutes not found")
+    tasks = await db.action_items.find({"meeting_minutes_id": minutes_id}, {"_id": 0, "resolution_photo_base64": 0}).sort("created_at", 1).to_list(200)
+    m["tasks"] = tasks
+    m["task_summary"] = _summarize_tasks(tasks)
+    return m
+
+
+@api_router.post("/meeting-minutes")
+async def create_meeting_minutes(body: MeetingMinutesCreate):
+    minutes_id = str(uuid.uuid4())
+    doc = {
+        "id": minutes_id,
+        "department": body.department,
+        "title": body.title,
+        "date": today_str(),
+        "attendees": body.attendees,
+        "notes": body.notes,
+        "created_at": now_iso(),
+    }
+    await db.meeting_minutes.insert_one({**doc})
+    tasks = [_build_task_doc(t, minutes_id, body.department) for t in body.tasks]
+    if tasks:
+        await db.action_items.insert_many([dict(t) for t in tasks])
+    doc["tasks"] = tasks
+    doc["task_summary"] = _summarize_tasks(tasks)
+    return doc
+
+
+@api_router.patch("/meeting-minutes/{minutes_id}")
+async def update_meeting_minutes(minutes_id: str, body: MeetingMinutesUpdate):
+    existing = await db.meeting_minutes.find_one({"id": minutes_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(404, "Meeting minutes not found")
+    update = {k: v for k, v in body.dict().items() if v is not None}
+    if not update:
+        raise HTTPException(400, "Nothing to update")
+    await db.meeting_minutes.update_one({"id": minutes_id}, {"$set": update})
+    return await db.meeting_minutes.find_one({"id": minutes_id}, {"_id": 0})
+
+
+@api_router.post("/meeting-minutes/{minutes_id}/tasks")
+async def add_meeting_task(minutes_id: str, body: MeetingTaskCreate):
+    existing = await db.meeting_minutes.find_one({"id": minutes_id}, {"_id": 0})
+    if not existing:
+        raise HTTPException(404, "Meeting minutes not found")
+    task = _build_task_doc(body, minutes_id, existing["department"])
+    await db.action_items.insert_one(dict(task))
+    return task
+
+
+@api_router.delete("/meeting-minutes/{minutes_id}")
+async def delete_meeting_minutes(minutes_id: str):
+    res = await db.meeting_minutes.delete_one({"id": minutes_id})
+    if res.deleted_count == 0:
+        raise HTTPException(404, "Meeting minutes not found")
     return {"ok": True}
 
 

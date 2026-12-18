@@ -56,6 +56,15 @@ export interface ActionItem {
   audit_id: string | null; location?: string | null;
   assignee?: string | null; due_date?: string | null; created_at: string;
   resolution_photo_base64?: string | null;
+  meeting_minutes_id?: string | null; resolved_at?: string | null;
+}
+export interface MeetingTaskSummary {
+  total: number; resolved_on_time: number; resolved_late: number; overdue: number; pending: number;
+}
+export interface MeetingMinutes {
+  id: string; department: string; title: string; date: string;
+  attendees: string[]; notes: string; created_at: string;
+  task_summary: MeetingTaskSummary; tasks?: ActionItem[];
 }
 export interface Schedule {
   id: string; template_id: string; template_name: string; department: string; icon: string;
