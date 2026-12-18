@@ -24,16 +24,15 @@ documents *structure*: resource names, IDs, and how to change things.
 Whenever a session has no real AWS CLI credentials (fresh containers start with
 `AWS_ACCESS_KEY_ID`/`AWS_SECRET_ACCESS_KEY` literally set to the placeholder string
 `"proxy-injected"` until the account owner supplies real ones), code changes get committed and
-pushed but can't be redeployed. Check this list against what's actually live before assuming a
-backend change is in effect:
+pushed but can't be redeployed. **Use the AWS MCP connector (`AWS_MCP` tools) instead of the AWS
+CLI when it's available in a session** — it authenticates independently of those env vars and
+worked when the CLI env vars were still placeholders (Dec 2026). Check this list against what's
+actually live before assuming a backend change is in effect:
 
-- `backend/notifier/notifier.py` — 60-day audit-history purge job (see Gotcha #15). Needs a
-  notifier Lambda redeploy (see "Update the notifier Lambda and redeploy" below).
-- `backend/server.py` — Meeting Minutes feature (see Gotcha #16: new `/api/meeting-minutes*`
-  endpoints, `resolved_at` on action items). Needs a backend Lambda redeploy (see "Update backend
-  code and redeploy" below). The frontend (`frontend/app/minutes.tsx`, Home's new section) calls
-  these endpoints directly, so **the Minutes screen will show a blank/error state against
-  production until this is deployed**, even though it's already live on `claude/make-app-9bqb79`.
+- None outstanding as of Dec 2026 — the 60-day audit-purge job and the Meeting Minutes feature
+  (below) are both deployed. The first live run of the purge job deleted 2,400 completed audits
+  over 60 days old - that backlog was almost certainly the main contributor to the earlier
+  MongoDB-storage-full outage (Gotcha #15).
 
 ---
 
@@ -149,7 +148,12 @@ pip install -q \
 # since it's pure Python, but it means it can't go through the --only-binary install above
 pip install -q --target . --no-deps http_ece==1.2.1 pywebpush==2.3.0 py-vapid==1.9.4
 pip install -q --platform manylinux2014_x86_64 --implementation cp --python-version 3.11 \
-  --only-binary=:all: --target . requests
+  --only-binary=:all: --target . requests typing_extensions
+
+# If http_ece's sdist build fails (modern setuptools dropped the legacy `install_layout`
+# attribute its old-style setup.py relies on - see Gotcha below), it's pure Python: download
+# the sdist, extract it, and `cp -r` the inner `http_ece/` package directly into this dir
+# instead of letting pip build it.
 
 cp ../backend/server.py ../backend/lambda_handler.py .
 zip -qr ../lambda-backend.zip . -x "__pycache__/*" -x "*.pyc"
@@ -236,7 +240,11 @@ pip install -q --platform manylinux2014_x86_64 --implementation cp --python-vers
   --only-binary=:all: --target . motor==3.3.1 pymongo==4.6.3 dnspython aiohttp cryptography==49.0.0
 pip install -q --target . --no-deps http_ece==1.2.1 pywebpush==2.3.0 py-vapid==1.9.4
 pip install -q --platform manylinux2014_x86_64 --implementation cp --python-version 3.11 \
-  --only-binary=:all: --target . requests
+  --only-binary=:all: --target . requests typing_extensions
+
+# If http_ece's sdist build fails (`AttributeError: install_layout` - see Gotcha below), it's
+# pure Python: `pip download --no-deps http_ece==1.2.1`, `tar xzf` it, then `cp -r` the inner
+# `http_ece/` package (minus `tests/`) straight into this dir instead.
 
 cp ../backend/notifier/notifier.py .
 zip -qr ../notifier.zip . -x "__pycache__/*" -x "*.pyc"
@@ -480,3 +488,33 @@ Lambda function (`Port: "8001"` since the Dockerfile's uvicorn binds there).
     about here - every task that can ever show up in a meeting's summary was created through
     `_build_task_doc`, which always sets `resolved_at: None` up front, so it's guaranteed to get
     stamped correctly whenever it's actually resolved.
+
+17. **`pip install --python-version 3.11 --platform manylinux2014_x86_64 --only-binary=:all:`
+    only controls which wheel *tags* pip downloads - it does NOT change how pip evaluates
+    conditional dependency markers like `typing_extensions>=4.4; python_version < "3.13"`
+    (`aiohttp`/`aiosignal` both declare this).** Marker evaluation always uses the **host**
+    Python interpreter actually running pip, not the `--python-version` target. When the dev
+    sandbox's own Python is 3.13+, `"3.13" < "3.13"` is false, so pip silently skips installing
+    `typing_extensions` into the `--target` dir - even though the Lambda runtime is 3.11, where
+    that package genuinely is required. Broke `backend/notifier/notifier.py` after its Dec 2026
+    redeploy: `Runtime.ImportModuleError: No module named 'typing_extensions'` on every
+    invocation (`aws lambda invoke` with `LogType: Tail` surfaced it immediately - the error
+    shows up at cold-start `INIT_REPORT`, not inside the handler). The main backend zip happened
+    to escape this because `pydantic`/`pydantic-core` declare an *unconditional* dependency on
+    `typing_extensions` (no marker at all), pulling it in regardless of host Python version - pure
+    luck, not a safeguard. **Explicitly `pip install --target . typing_extensions` (no markers,
+    no version pin needed) into every Lambda package, every time, regardless of what else is
+    being installed** - don't rely on transitive resolution for this one. Worth a final check
+    before trusting any deploy: `ls <pkg_dir> | grep -i typing_extensions`.
+
+18. **`http_ece`'s sdist build can fail entirely depending on the sandbox's installed
+    `setuptools` version.** It only ships as a `.tar.gz` (no wheel, ever), and its `setup.py`
+    uses the legacy `distutils`-era `install` command, which reads an `install_layout`
+    attribute that newer `setuptools` versions removed from `Command` - failing with
+    `AttributeError: install_layout` partway through `pip install --no-deps http_ece==1.2.1`.
+    This is non-deterministic across sessions/sandboxes depending on whatever `setuptools`
+    happens to be on `PATH` - it built fine in earlier sessions and failed in this one with no
+    code change on either side. Since `http_ece` is pure Python with zero dependencies, the
+    robust fix is to skip pip's build step entirely: `pip download --no-deps http_ece==1.2.1`,
+    `tar xzf` it, and `cp -r http_ece-1.2.1/http_ece` (drop the `tests/` subfolder) straight into
+    the Lambda package directory - no setup.py ever runs.
