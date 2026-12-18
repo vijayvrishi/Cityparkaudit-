@@ -65,6 +65,7 @@ export interface MeetingMinutes {
   id: string; department: string; title: string; date: string;
   attendees: string[]; notes: string; created_at: string;
   task_summary: MeetingTaskSummary; tasks?: ActionItem[];
+  ai_summary?: string | null;
 }
 export interface Schedule {
   id: string; template_id: string; template_name: string; department: string; icon: string;

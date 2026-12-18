@@ -1067,6 +1067,7 @@ async def create_meeting_minutes(body: MeetingMinutesCreate):
         "date": today_str(),
         "attendees": body.attendees,
         "notes": body.notes,
+        "ai_summary": None,
         "created_at": now_iso(),
     }
     await db.meeting_minutes.insert_one({**doc})
@@ -1098,6 +1099,57 @@ async def add_meeting_task(minutes_id: str, body: MeetingTaskCreate):
     task = _build_task_doc(body, minutes_id, existing["department"])
     await db.action_items.insert_one(dict(task))
     return task
+
+
+@api_router.post("/meeting-minutes/{minutes_id}/summary")
+async def generate_meeting_summary(minutes_id: str):
+    minutes = await db.meeting_minutes.find_one({"id": minutes_id}, {"_id": 0})
+    if not minutes:
+        raise HTTPException(404, "Meeting minutes not found")
+    tasks = await db.action_items.find({"meeting_minutes_id": minutes_id}, {"_id": 0, "resolution_photo_base64": 0}).sort("created_at", 1).to_list(200)
+
+    today = today_str()
+    task_lines = []
+    for t in tasks:
+        overdue = t["status"] != "resolved" and t.get("due_date") and t["due_date"] < today
+        status_label = "OVERDUE" if overdue else t["status"].replace("_", " ").upper()
+        due = f", due {t['due_date']}" if t.get("due_date") else ""
+        who = f", assigned to {t['assignee']}" if t.get("assignee") else ""
+        task_lines.append(f"- {t['title']} [{status_label}{due}{who}]")
+
+    prompt = (
+        f"Meeting: {minutes['title']} | Department: {minutes['department']} | Date: {minutes['date']}\n"
+        f"Attendees: {', '.join(minutes['attendees']) if minutes['attendees'] else 'Not recorded'}\n\n"
+        f"Minutes/notes:\n{minutes['notes'] or '(no notes recorded)'}\n\n"
+        "Tasks allocated from this meeting:\n" + ("\n".join(task_lines) if task_lines else "(none)") +
+        "\n\nWrite a concise professional meeting-minutes summary (max 150 words) with: "
+        "1) Key discussion points, 2) Decisions made, "
+        "3) Tasks still pending or overdue — name each one explicitly with its assignee and due date if known. "
+        "Base the pending/overdue list strictly on the bracketed status shown for each task above, not on the notes. "
+        "Use short paragraphs with clear section labels. No markdown symbols like # or *."
+    )
+
+    try:
+        from google import genai
+        from google.genai import types as genai_types
+        api_key = os.environ.get("GEMINI_API_KEY", "")
+        if not api_key:
+            raise RuntimeError("GEMINI_API_KEY is not set in backend/.env")
+        client = genai.Client(api_key=api_key)
+        resp = await client.aio.models.generate_content(
+            model=os.environ.get("GEMINI_SUMMARY_MODEL", "gemini-3-flash-preview"),
+            contents=prompt,
+            config=genai_types.GenerateContentConfig(
+                system_instruction="You are a hotel operations manager who writes crisp, actionable meeting-minutes summaries.",
+            ),
+        )
+        summary = (resp.text or "").strip()
+    except Exception as e:
+        logger.error(f"Meeting AI summary failed: {e}")
+        raise HTTPException(502, f"AI summary generation failed: {e}")
+
+    await db.meeting_minutes.update_one({"id": minutes_id}, {"$set": {"ai_summary": summary}})
+    return {"summary": summary}
 
 
 @api_router.delete("/meeting-minutes/{minutes_id}")

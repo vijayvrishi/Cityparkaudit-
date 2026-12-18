@@ -1,6 +1,6 @@
-import React, { useCallback, useState } from "react";
+import React, { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect, useRouter } from "expo-router";
@@ -69,6 +69,8 @@ export default function MeetingMinutesScreen() {
   const [showAdd, setShowAdd] = useState(false);
   const [saving, setSaving] = useState(false);
   const [addingTask, setAddingTask] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [filterDept, setFilterDept] = useState<string | null>(null);
 
   const [department, setDepartment] = useState("General");
   const [title, setTitle] = useState("HOD Meeting");
@@ -99,6 +101,24 @@ export default function MeetingMinutesScreen() {
     { resolved: 0, onTime: 0 }
   );
   const onTimePct = overall.resolved > 0 ? Math.round((overall.onTime / overall.resolved) * 100) : null;
+
+  const activeDepartments = useMemo(
+    () => DEPARTMENTS.filter((d) => minutes.some((m) => m.department === d)),
+    [minutes]
+  );
+
+  const sections = useMemo(() => {
+    const filtered = filterDept ? minutes.filter((m) => m.department === filterDept) : minutes;
+    const byDate = new Map<string, MeetingMinutes[]>();
+    for (const m of filtered) {
+      if (!byDate.has(m.date)) byDate.set(m.date, []);
+      byDate.get(m.date)!.push(m);
+    }
+    return Array.from(byDate.entries()).map(([date, data]) => ({
+      title: new Date(date + "T00:00:00").toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "short", year: "numeric" }),
+      data,
+    }));
+  }, [minutes, filterDept]);
 
   const openDetail = async (m: MeetingMinutes) => {
     setSelected(m);
@@ -190,6 +210,20 @@ export default function MeetingMinutesScreen() {
     }
   };
 
+  const generateSummary = async () => {
+    if (!selected) return;
+    setGenerating(true);
+    try {
+      const res = await api<{ summary: string }>(`/meeting-minutes/${selected.id}/summary`, { method: "POST" });
+      setSelected((s) => (s ? { ...s, ai_summary: res.summary } : s));
+      load();
+    } catch (e: any) {
+      showToast(e.message, "error");
+    } finally {
+      setGenerating(false);
+    }
+  };
+
   const wasOnTime = (t: ActionItem) => !!t.resolved_at && !!t.due_date && t.resolved_at.slice(0, 10) <= t.due_date;
 
   return (
@@ -209,20 +243,39 @@ export default function MeetingMinutesScreen() {
         </Pressable>
       </View>
 
+      {activeDepartments.length > 1 && (
+        <View style={styles.filterBar}>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.wrapRow}>
+            <Pressable testID="minutes-filter-all" style={[styles.selChip, filterDept === null && styles.selChipActive]} onPress={() => setFilterDept(null)}>
+              <Text style={[styles.selChipText, filterDept === null && { color: C.onGold }]}>All</Text>
+            </Pressable>
+            {activeDepartments.map((d) => (
+              <Pressable key={d} testID={`minutes-filter-${d}`} style={[styles.selChip, filterDept === d && styles.selChipActive]} onPress={() => setFilterDept(d)}>
+                <Text style={[styles.selChipText, filterDept === d && { color: C.onGold }]}>{d}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        </View>
+      )}
+
       {loading ? (
         <View style={styles.center}><ActivityIndicator color={C.gold} size="large" /></View>
       ) : (
-        <FlatList
+        <SectionList
           testID="minutes-list"
-          data={minutes}
+          sections={sections}
           keyExtractor={(m) => m.id}
           contentContainerStyle={{ padding: SP.lg, paddingBottom: SP.xl }}
+          stickySectionHeadersEnabled={false}
           ListEmptyComponent={
             <View style={styles.emptyBox} testID="minutes-empty">
               <Ionicons name="document-text-outline" size={28} color={C.text3} />
               <Text style={styles.emptyText}>No minutes posted yet. Tap + after today's HOD meeting.</Text>
             </View>
           }
+          renderSectionHeader={({ section }) => (
+            <Text style={styles.sectionHeader}>{section.title}</Text>
+          )}
           renderItem={({ item }) => (
             <Pressable style={styles.card} testID={`minutes-card-${item.id}`} onPress={() => openDetail(item)}>
               <View style={styles.cardTop}>
@@ -232,7 +285,7 @@ export default function MeetingMinutesScreen() {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.cardTitle}>{item.title}</Text>
                   <Text style={styles.cardMeta}>
-                    {item.department} · {new Date(item.date + "T00:00:00").toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
+                    {item.department}
                     {item.attendees.length > 0 ? ` · ${item.attendees.length} attendee${item.attendees.length > 1 ? "s" : ""}` : ""}
                   </Text>
                 </View>
@@ -386,6 +439,35 @@ export default function MeetingMinutesScreen() {
                     </>
                   )}
 
+                  <View style={styles.summaryCard} testID="minutes-ai-summary-card">
+                    <View style={styles.summaryHeader}>
+                      <Ionicons name="sparkles" size={18} color={C.gold} />
+                      <Text style={styles.summaryTitle}>AI Summary</Text>
+                    </View>
+                    {selected.ai_summary ? (
+                      <Text style={styles.summaryText} testID="minutes-ai-summary-text">{selected.ai_summary}</Text>
+                    ) : (
+                      <Pressable
+                        testID="minutes-generate-summary-button"
+                        style={[styles.generateBtn, generating && { opacity: 0.6 }]}
+                        onPress={generateSummary}
+                        disabled={generating}
+                      >
+                        {generating ? (
+                          <>
+                            <ActivityIndicator color={C.onGold} size="small" />
+                            <Text style={styles.generateText}>Summarising…</Text>
+                          </>
+                        ) : (
+                          <>
+                            <Ionicons name="sparkles-outline" size={16} color={C.onGold} />
+                            <Text style={styles.generateText}>Generate AI Summary</Text>
+                          </>
+                        )}
+                      </Pressable>
+                    )}
+                  </View>
+
                   <Text style={styles.label}>Tasks allocated</Text>
                   <TaskSummaryRow s={selected.task_summary} />
 
@@ -469,6 +551,17 @@ const styles = StyleSheet.create({
   addBtn: { width: 40, height: 40, borderRadius: R.pill, backgroundColor: C.gold, alignItems: "center", justifyContent: "center" },
   emptyBox: { alignItems: "center", gap: SP.md, paddingTop: SP.xxl * 2, paddingHorizontal: SP.xl },
   emptyText: { color: C.text3, fontSize: 13, textAlign: "center" },
+  filterBar: {
+    backgroundColor: "#181818", borderBottomWidth: 1, borderBottomColor: C.border,
+    paddingHorizontal: SP.lg, paddingVertical: SP.sm,
+  },
+  sectionHeader: { color: C.goldSoft, fontSize: 13, fontFamily: F.display, marginTop: SP.sm, marginBottom: SP.sm },
+  summaryCard: { backgroundColor: C.surface, borderRadius: R.lg, padding: SP.xl, borderWidth: 1, borderColor: C.goldDeep, gap: SP.md, marginTop: SP.md, marginBottom: SP.sm },
+  summaryHeader: { flexDirection: "row", alignItems: "center", gap: SP.sm },
+  summaryTitle: { color: C.text, fontSize: 18, fontFamily: F.display },
+  summaryText: { color: C.text2, fontSize: 14, lineHeight: 22 },
+  generateBtn: { backgroundColor: C.gold, borderRadius: R.md, minHeight: 46, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: SP.sm },
+  generateText: { color: C.onGold, fontSize: 14, fontWeight: "500" },
   card: {
     backgroundColor: C.surface, borderRadius: R.lg, padding: SP.lg, marginBottom: SP.md,
     borderWidth: 1, borderColor: C.border, gap: SP.sm,
