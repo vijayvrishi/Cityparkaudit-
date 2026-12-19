@@ -21,6 +21,10 @@ export default function TabLayout() {
           <Icon sf="checklist" />
           <Label>Templates</Label>
         </NativeTabs.Trigger>
+        <NativeTabs.Trigger name="minutes">
+          <Icon sf="doc.text.fill" />
+          <Label>Minutes</Label>
+        </NativeTabs.Trigger>
         <NativeTabs.Trigger name="actions">
           <Icon sf="exclamationmark.circle" />
           <Label>Actions</Label>
@@ -63,6 +67,15 @@ export default function TabLayout() {
           title: "Templates",
           tabBarIcon: ({ color, focused }) => (
             <Ionicons name={focused ? "clipboard" : "clipboard-outline"} size={22} color={color} />
+          ),
+        }}
+      />
+      <Tabs.Screen
+        name="minutes"
+        options={{
+          title: "Minutes",
+          tabBarIcon: ({ color, focused }) => (
+            <Ionicons name={focused ? "document-text" : "document-text-outline"} size={22} color={color} />
           ),
         }}
       />

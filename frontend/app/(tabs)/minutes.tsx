@@ -3,7 +3,7 @@ import {
   ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { useFocusEffect, useRouter } from "expo-router";
+import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
@@ -61,7 +61,6 @@ function TaskSummaryRow({ s }: { s: MeetingTaskSummary }) {
 
 export default function MeetingMinutesScreen() {
   const insets = useSafeAreaInsets();
-  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [minutes, setMinutes] = useState<MeetingMinutes[]>([]);
   const [selected, setSelected] = useState<MeetingMinutes | null>(null);
@@ -228,10 +227,7 @@ export default function MeetingMinutesScreen() {
 
   return (
     <View style={styles.container}>
-      <View style={[styles.header, { paddingTop: insets.top + SP.sm }]}>
-        <Pressable testID="minutes-back-button" onPress={() => router.back()} style={styles.backBtn}>
-          <Ionicons name="chevron-back" size={24} color={C.text} />
-        </Pressable>
+      <View style={[styles.header, { paddingTop: insets.top + SP.md }]}>
         <View style={{ flex: 1 }}>
           <Text style={styles.headerTitle}>HOD Meeting Minutes</Text>
           {onTimePct != null && (
@@ -545,7 +541,6 @@ const styles = StyleSheet.create({
     flexDirection: "row", alignItems: "center", gap: SP.sm, backgroundColor: "#181818",
     borderBottomWidth: 1, borderBottomColor: C.border, paddingHorizontal: SP.lg, paddingBottom: SP.md,
   },
-  backBtn: { width: 40, height: 40, alignItems: "center", justifyContent: "center", marginLeft: -SP.sm },
   headerTitle: { color: C.text, fontSize: 22, fontFamily: F.display },
   headerSub: { color: C.goldSoft, fontSize: 12, marginTop: 2 },
   addBtn: { width: 40, height: 40, borderRadius: R.pill, backgroundColor: C.gold, alignItems: "center", justifyContent: "center" },
