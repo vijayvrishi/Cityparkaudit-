@@ -1,11 +1,14 @@
 import React, { useCallback, useMemo, useState } from "react";
 import {
-  ActivityIndicator, Modal, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Modal, Platform, Pressable, ScrollView, SectionList, StyleSheet, Text, TextInput, View,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useFocusEffect } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 import * as Haptics from "expo-haptics";
+import * as DocumentPicker from "expo-document-picker";
+import * as FileSystem from "expo-file-system/legacy";
+import * as XLSX from "xlsx";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { api, ActionItem, MeetingMinutes, MeetingTaskSummary } from "@/src/api";
 import { showToast } from "@/src/toast";
@@ -14,8 +17,49 @@ import { C, F, R, SP } from "@/src/theme";
 const DEPARTMENTS = ["General", "Front Office", "Housekeeping", "Food & Beverage", "Maintenance", "Wellness"];
 const PRIORITIES = ["low", "medium", "high"] as const;
 
-type TaskDraft = { title: string; assignee: string; due_date: string | null; priority: "low" | "medium" | "high" };
+type TaskDraft = { title: string; assignee: string; due_date: string | null; priority: "low" | "medium" | "high"; department?: string };
 const emptyTask = (): TaskDraft => ({ title: "", assignee: "", due_date: null, priority: "medium" });
+
+function excelCell(row: Record<string, any>, keys: string[]): string {
+  for (const k of Object.keys(row)) {
+    if (keys.includes(k.trim().toLowerCase())) {
+      const v = row[k];
+      if (v == null) return "";
+      return String(v).trim();
+    }
+  }
+  return "";
+}
+
+function excelDueDate(row: Record<string, any>): string | null {
+  for (const k of Object.keys(row)) {
+    if (["due date", "due_date", "duedate", "due"].includes(k.trim().toLowerCase())) {
+      const v = row[k];
+      if (!v) return null;
+      if (v instanceof Date) return v.toISOString().slice(0, 10);
+      const s = String(v).trim();
+      if (!s) return null;
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      const d = new Date(s);
+      return isNaN(d.getTime()) ? null : d.toISOString().slice(0, 10);
+    }
+  }
+  return null;
+}
+
+function rowToTaskDraft(row: Record<string, any>): TaskDraft {
+  const priorityRaw = excelCell(row, ["priority"]).toLowerCase();
+  const priority: TaskDraft["priority"] = (PRIORITIES as readonly string[]).includes(priorityRaw)
+    ? (priorityRaw as TaskDraft["priority"])
+    : "medium";
+  return {
+    title: excelCell(row, ["task", "title", "task title", "action item"]),
+    assignee: excelCell(row, ["assignee", "owner", "responsible", "assigned to"]),
+    due_date: excelDueDate(row),
+    priority,
+    department: excelCell(row, ["department"]) || undefined,
+  };
+}
 
 const STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
   open: { label: "Open", color: C.error, bg: C.errorBg },
@@ -69,6 +113,7 @@ export default function MeetingMinutesScreen() {
   const [saving, setSaving] = useState(false);
   const [addingTask, setAddingTask] = useState(false);
   const [generating, setGenerating] = useState(false);
+  const [importingExcel, setImportingExcel] = useState(false);
   const [filterDept, setFilterDept] = useState<string | null>(null);
 
   const [department, setDepartment] = useState("General");
@@ -140,6 +185,47 @@ export default function MeetingMinutesScreen() {
     setTasks([emptyTask()]);
   };
 
+  const pickExcel = async () => {
+    try {
+      const res = await DocumentPicker.getDocumentAsync({
+        type: [
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "application/vnd.ms-excel",
+          "text/csv",
+        ],
+        copyToCacheDirectory: true,
+      });
+      if (res.canceled || !res.assets?.[0]) return;
+      const asset = res.assets[0];
+      setImportingExcel(true);
+
+      let workbook: XLSX.WorkBook;
+      if (Platform.OS === "web" && (asset as any).file) {
+        const buf = await (asset as any).file.arrayBuffer();
+        workbook = XLSX.read(buf, { type: "array", cellDates: true });
+      } else {
+        const b64 = await FileSystem.readAsStringAsync(asset.uri, { encoding: FileSystem.EncodingType.Base64 });
+        workbook = XLSX.read(b64, { type: "base64", cellDates: true });
+      }
+
+      const sheet = workbook.Sheets[workbook.SheetNames[0]];
+      const rows: Record<string, any>[] = XLSX.utils.sheet_to_json(sheet, { defval: "" });
+      const parsed = rows.map(rowToTaskDraft).filter((t) => t.title);
+
+      if (parsed.length === 0) {
+        showToast("No tasks found - check the Task/Assignee/Due Date columns", "error");
+        return;
+      }
+      setTasks(parsed);
+      Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+      showToast(`${parsed.length} task${parsed.length > 1 ? "s" : ""} loaded from Excel`);
+    } catch (e: any) {
+      showToast("Could not read file: " + e.message, "error");
+    } finally {
+      setImportingExcel(false);
+    }
+  };
+
   const createMinutes = async () => {
     const cleanTasks = tasks
       .filter((t) => t.title.trim())
@@ -148,7 +234,7 @@ export default function MeetingMinutesScreen() {
         assignee: t.assignee.trim() || null,
         due_date: t.due_date,
         priority: t.priority,
-        department,
+        department: t.department || department,
       }));
     const attendees = attendeesText.split(",").map((a) => a.trim()).filter(Boolean);
     setSaving(true);
@@ -331,10 +417,25 @@ export default function MeetingMinutesScreen() {
 
               <View style={styles.sectionRow}>
                 <Text style={styles.label}>Tasks to allocate</Text>
-                <Pressable testID="minutes-add-task-row" onPress={() => setTasks((t) => [...t, emptyTask()])}>
-                  <Ionicons name="add-circle-outline" size={20} color={C.gold} />
-                </Pressable>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: SP.md }}>
+                  <Pressable testID="minutes-upload-excel" style={styles.excelBtn} onPress={pickExcel} disabled={importingExcel}>
+                    {importingExcel ? (
+                      <ActivityIndicator color={C.gold} size="small" />
+                    ) : (
+                      <>
+                        <Ionicons name="document-attach-outline" size={15} color={C.gold} />
+                        <Text style={styles.excelBtnText}>Upload Excel</Text>
+                      </>
+                    )}
+                  </Pressable>
+                  <Pressable testID="minutes-add-task-row" onPress={() => setTasks((t) => [...t, emptyTask()])}>
+                    <Ionicons name="add-circle-outline" size={20} color={C.gold} />
+                  </Pressable>
+                </View>
               </View>
+              <Text style={styles.hintText}>
+                Columns: Task, Assignee, Due Date, Priority (optional Department per row)
+              </Text>
 
               {tasks.map((t, idx) => (
                 <View key={idx} style={styles.taskDraftCard}>
@@ -584,6 +685,12 @@ const styles = StyleSheet.create({
   label: { color: C.text2, fontSize: 13, marginTop: SP.md, marginBottom: SP.sm },
   wrapRow: { flexDirection: "row", flexWrap: "wrap", gap: SP.sm },
   sectionRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between" },
+  excelBtn: {
+    flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: SP.sm, height: 30,
+    borderRadius: R.sm, backgroundColor: C.surface2, borderWidth: 1, borderColor: C.goldDeep,
+  },
+  excelBtnText: { color: C.gold, fontSize: 12, fontWeight: "500" },
+  hintText: { color: C.text3, fontSize: 11, marginTop: -SP.xs, marginBottom: SP.sm },
   selChip: {
     paddingHorizontal: SP.md, height: 36, borderRadius: R.sm, backgroundColor: C.surface2,
     borderWidth: 1, borderColor: C.border, alignItems: "center", justifyContent: "center",
